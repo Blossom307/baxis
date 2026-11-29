@@ -883,11 +883,16 @@
     </div>
   </footer>
 
-  <!-- FORM VALIDATION SCRIPT -->
+ <!-- SUPABASE CLIENT -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="js/supabase.js"></script>
+
+  <!-- FORM VALIDATION & SUBMISSION SCRIPT -->
   <script>
   document.addEventListener('DOMContentLoaded', () => {
     const form = document.getElementById('contact-message-form');
     const alertBanner = document.getElementById('form-alert-banner');
+    const submitBtn = form ? form.querySelector('button[type="submit"]') : null;
 
     if (form) {
       form.addEventListener('submit', async (e) => {
@@ -909,24 +914,28 @@
           return;
         }
 
-        try {
-          // Save message to Supabase database
-          const supabase = window.baxisSupabase || window.supabaseClient || (window.supabase && window.supabase.auth ? window.supabase : null);
-          
-          if (supabase) {
-            const { error } = await supabase
-              .from('contact_messages')
-              .insert([{ name, email, subject, category, message }]);
+        const supabase = window.baxisSupabase || window.supabaseClient || (window.supabase && window.supabase.auth ? window.supabase : null);
+        if (!supabase) {
+          showAlert('Unable to connect right now. Please email baxisprotocol@gmail.com directly.', 'error');
+          return;
+        }
 
-            if (error) throw error;
-          }
+        if (submitBtn) submitBtn.disabled = true;
+
+        try {
+          const { error } = await supabase
+            .from('contact_messages')
+            .insert([{ name, email, subject, category, message }]);
+
+          if (error) throw error;
 
           showAlert('Message received! The Baxis team will respond via email shortly.', 'success');
           form.reset();
-
         } catch (err) {
           console.error('Contact submission error:', err);
-          showAlert('Failed to send message. Please try again or email support@baxis.io directly.', 'error');
+          showAlert('Failed to send message. Please try again or email baxisprotocol@gmail.com directly.', 'error');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
         }
       });
     }
@@ -938,7 +947,7 @@
       alertBanner.style.display = 'block';
     }
   });
-</script>
+  </script>
 
 </body>
 </html>
