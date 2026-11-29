@@ -890,6 +890,8 @@
   <!-- FORM VALIDATION & SUBMISSION SCRIPT -->
   <script>
   document.addEventListener('DOMContentLoaded', () => {
+    const WEB3FORMS_ACCESS_KEY = 'ccb84e10-b1a6-4ab0-8014-fb0911081711';
+
     const form = document.getElementById('contact-message-form');
     const alertBanner = document.getElementById('form-alert-banner');
     const submitBtn = form ? form.querySelector('button[type="submit"]') : null;
@@ -914,28 +916,55 @@
           return;
         }
 
-        const supabase = window.baxisSupabase || window.supabaseClient || (window.supabase && window.supabase.auth ? window.supabase : null);
-        if (!supabase) {
-          showAlert('Unable to connect right now. Please email baxisprotocol@gmail.com directly.', 'error');
-          return;
+        const originalBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Sending...';
         }
 
-        if (submitBtn) submitBtn.disabled = true;
-
         try {
-          const { error } = await supabase
-            .from('contact_messages')
-            .insert([{ name, email, subject, category, message }]);
+          // 1. Save to Supabase contact_messages
+          const supabase = window.baxisSupabase || window.supabaseClient || (window.supabase && window.supabase.auth ? window.supabase : null);
+          if (supabase) {
+            const { error: dbError } = await supabase
+              .from('contact_messages')
+              .insert([{ name, email, subject, category, message }]);
+            if (dbError) console.warn('Supabase log warning:', dbError.message);
+          }
 
-          if (error) throw error;
+          // 2. Send email to baxisprotocol@gmail.com via Web3Forms
+          const response = await fetch('https://api.web3forms.com/submit', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json'
+            },
+            body: JSON.stringify({
+              access_key: WEB3FORMS_ACCESS_KEY,
+              from_name: 'Baxis Contact Form',
+              name,
+              email,
+              subject: `[Baxis ${category}] ${subject}`,
+              category,
+              message
+            })
+          });
 
-          showAlert('Message received! The Baxis team will respond via email shortly.', 'success');
+          const result = await response.json();
+          if (!response.ok || !result.success) {
+            throw new Error(result.message || 'Email service returned an error.');
+          }
+
+         showAlert("Message sent. We'll get back to you shortly.", 'success');
           form.reset();
         } catch (err) {
           console.error('Contact submission error:', err);
           showAlert('Failed to send message. Please try again or email baxisprotocol@gmail.com directly.', 'error');
         } finally {
-          if (submitBtn) submitBtn.disabled = false;
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = originalBtnHtml;
+          }
         }
       });
     }
