@@ -274,7 +274,9 @@ document.documentElement.classList.add('js-enabled');
     }
 
     resolveUserRoles(escrow = this.currentEscrow) {
-      if (!escrow) return { isClient: false, isFreelancer: false };
+      if (!escrow) {
+        return { isClient: false, isFreelancer: false, needsWalletVerify: false, expectedFreelancerWallet: '', userWallet: '' };
+      }
 
       let clientId = escrow.client_id;
       let freelancerId = escrow.freelancer_id;
@@ -282,13 +284,24 @@ document.documentElement.classList.add('js-enabled');
       if (!clientId && escrow.creator_role === 'client') clientId = escrow.creator_id;
       if (!freelancerId && escrow.creator_role === 'freelancer') freelancerId = escrow.creator_id;
 
+      const expectedFreelancerWallet = (
+        this.onChainFreelancer ||
+        (escrow.creator_role === 'client' ? escrow.counterparty_identifier : '') ||
+        ''
+      ).trim();
+
+      const userWallet = (
+        this.connectedAddress ||
+        window.baxisWallet?.userAddress ||
+        window.currentProfile?.wallet_address ||
+        ''
+      ).trim();
+
       let isFreelancer = Boolean(this.currentUserId && this.currentUserId === freelancerId);
 
       // Fallback for client-created escrows where freelancer_id is null: match by connected/profile wallet
       if (!isFreelancer && !freelancerId && this.currentUserId && this.currentUserId !== clientId) {
-        const expectedWallet = (this.onChainFreelancer || (escrow.creator_role === 'client' ? escrow.counterparty_identifier : '') || '').toLowerCase();
-        const userWallet = (this.connectedAddress || window.baxisWallet?.userAddress || window.currentProfile?.wallet_address || '').toLowerCase();
-        if (expectedWallet && userWallet && expectedWallet === userWallet) {
+        if (expectedFreelancerWallet && userWallet && expectedFreelancerWallet.toLowerCase() === userWallet.toLowerCase()) {
           isFreelancer = true;
         }
       }
@@ -297,7 +310,15 @@ document.documentElement.classList.add('js-enabled');
         ? (this.currentUserId === clientId || (!clientId && !isFreelancer))
         : !isFreelancer;
 
-      return { isClient, isFreelancer };
+      const needsWalletVerify = Boolean(
+        !isClient &&
+        !isFreelancer &&
+        !freelancerId &&
+        this.currentUserId &&
+        this.currentUserId !== clientId
+      );
+
+      return { isClient, isFreelancer, needsWalletVerify, expectedFreelancerWallet, userWallet };
     }
 
     isFreelancerUser(escrow = this.currentEscrow) {
@@ -347,7 +368,7 @@ document.documentElement.classList.add('js-enabled');
       });
     }
 
-    renderTermsAndMeta(escrow, { isClient, isFreelancer }) {
+    renderTermsAndMeta(escrow, { isClient, isFreelancer, needsWalletVerify, expectedFreelancerWallet, userWallet }) {
       const networkTag = document.getElementById('detail-network-tag');
       if (networkTag) networkTag.textContent = `${escrow.network || 'Base'} Network`;
 
@@ -400,21 +421,29 @@ document.documentElement.classList.add('js-enabled');
       const hubDesc = document.getElementById('action-hub-desc');
       if (hubDesc && escrow.status !== 'disputed' && escrow.status !== 'resolved') {
         if (escrow.status === 'awaiting_deposit') {
-          hubDesc.textContent = isFreelancer
-            ? 'Share this contract link with your client so they can deposit USDC and lock funds in the vault.'
-            : 'Review the agreement terms below and deposit USDC into the smart contract vault to begin.';
+          hubDesc.textContent = isClient
+            ? 'Review the agreement terms below and deposit USDC into the smart contract vault to begin.'
+            : 'Share or wait for the client to deposit USDC and lock funds in the vault.';
         } else if (escrow.status === 'funds_locked') {
-          hubDesc.textContent = isFreelancer
-            ? 'Funds are locked in the smart contract. Upload your deliverables below to start the client review window.'
-            : 'Funds are securely locked on-chain. Wait for the freelancer to submit deliverables, or release early once satisfied.';
+          if (isClient) {
+            hubDesc.textContent = 'Funds are securely locked on-chain. Wait for the freelancer to submit deliverables, or release early once satisfied.';
+          } else if (isFreelancer) {
+            hubDesc.textContent = 'Funds are locked in the smart contract. Upload your deliverables below to start the client review window.';
+          } else if (needsWalletVerify) {
+            hubDesc.textContent = expectedFreelancerWallet && userWallet
+              ? `Funds are locked for ${shortenAddress(expectedFreelancerWallet)}. Switch to that wallet (currently ${shortenAddress(userWallet)}) to upload deliverables.`
+              : `Funds are locked in the smart contract. Connect your payout wallet${expectedFreelancerWallet ? ` (${shortenAddress(expectedFreelancerWallet)})` : ''} to verify your role and upload deliverables.`;
+          }
         } else if (escrow.status === 'in_review') {
           if (isClient) {
             hubDesc.textContent = 'Deliverables have been submitted. Review the work below and release payment or raise a dispute before the timer expires.';
-          } else {
+          } else if (isFreelancer) {
             const label = this.getRemainingReviewLabel(escrow);
             hubDesc.textContent = (this.isInspectionExpired || label === 'Expired')
               ? 'The review window has expired. You can now claim your auto-released payout on-chain.'
               : `Deliverables submitted. The client has ${label} to review before auto-release unlocks.`;
+          } else if (needsWalletVerify) {
+            hubDesc.textContent = `Deliverables submitted. Connect your payout wallet${expectedFreelancerWallet ? ` (${shortenAddress(expectedFreelancerWallet)})` : ''} to manage submissions or claim payout.`;
           }
         } else if (escrow.status === 'released') {
           hubDesc.textContent = 'This escrow agreement is complete and funds have been transferred to the freelancer.';
@@ -500,6 +529,15 @@ document.documentElement.classList.add('js-enabled');
       if (supabase) {
         const { data: { session } } = await supabase.auth.getSession();
         if (session) this.currentUserId = session.user.id;
+      }
+
+      if (window.ethereum && typeof window.ethereum.on === 'function') {
+        window.ethereum.on('accountsChanged', (accounts) => {
+          this.connectedAddress = (accounts && accounts.length > 0) ? accounts[0] : '';
+          if (this.currentEscrow) {
+            this.renderEscrowDetails(this.currentEscrow);
+          }
+        });
       }
 
       await this.fetchEscrowFromDatabase();
@@ -769,7 +807,7 @@ document.documentElement.classList.add('js-enabled');
       }
 
       const roles = this.resolveUserRoles(escrow);
-      const { isClient, isFreelancer } = roles;
+      const { isClient, isFreelancer, needsWalletVerify } = roles;
 
       this.updateLifecycleStepper(escrow);
       this.renderTermsAndMeta(escrow, roles);
@@ -787,20 +825,28 @@ document.documentElement.classList.add('js-enabled');
 
       if (this.approveBtn) {
         if (escrow.status === 'awaiting_deposit') {
-          if (!isFreelancer) {
+          if (isClient) {
             this.setApproveBtnText(`Deposit & Lock $${escrow.amount} ${escrow.currency}`);
             this.approveBtn.disabled = false;
             this.approveBtn.style.display = 'inline-flex';
+            this.approveBtn.style.background = '';
           } else {
             this.setApproveBtnText('Awaiting Client Deposit');
             this.approveBtn.disabled = true;
             this.approveBtn.style.display = 'inline-flex';
+            this.approveBtn.style.background = '';
           }
         } else if (escrow.status === 'funds_locked' || escrow.status === 'in_review') {
           if (isClient) {
             this.setApproveBtnText(`Approve & Release $${escrow.amount} ${escrow.currency}`);
             this.approveBtn.disabled = false;
             this.approveBtn.style.display = 'inline-flex';
+            this.approveBtn.style.background = '';
+          } else if (needsWalletVerify) {
+            this.setApproveBtnText('Connect Payout Wallet to Submit Work');
+            this.approveBtn.disabled = false;
+            this.approveBtn.style.display = 'inline-flex';
+            this.approveBtn.style.background = '';
           } else if (escrow.status === 'in_review') {
             const timeLabel = this.getRemainingReviewLabel(escrow);
             if (this.isInspectionExpired || timeLabel === 'Expired') {
@@ -885,7 +931,8 @@ document.documentElement.classList.add('js-enabled');
         this.uploadBtn.textContent = 'Uploading File to Vault...';
 
         try {
-          const filePath = `${this.escrowId}/${Date.now()}_${file.name}`;
+          const safeFileName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+          const filePath = `${this.escrowId}/${Date.now()}_${safeFileName}`;
           const { error: uploadError } = await supabase.storage
             .from('deliverables-vault')
             .upload(filePath, file, { cacheControl: '3600', upsert: true });
@@ -908,6 +955,9 @@ document.documentElement.classList.add('js-enabled');
 
           if (onChainStatus === 0) {
             throw new Error('Escrow is not funded on-chain yet.');
+          }
+          if (onChainStatus !== 1 && onChainStatus !== 2) {
+            throw new Error('Deliverables cannot be uploaded because this escrow is already closed or in dispute.');
           }
 
           if (onChainStatus === 1) {
@@ -936,17 +986,19 @@ document.documentElement.classList.add('js-enabled');
             }
           }
 
-          await supabase.from('deliverables').insert([{
+          const { error: delivError } = await supabase.from('deliverables').insert([{
             escrow_id: this.escrowId,
             title: title,
             proof_url: urlData.publicUrl,
             description: `File:${escapeHtml(file.name)} (${(file.size / 1024 / 1024).toFixed(2)} MB)`
           }]);
+          if (delivError) throw delivError;
 
-          await supabase.from('escrows').update({
+          const { error: updateError } = await supabase.from('escrows').update({
             status: 'in_review',
             submitted_at: new Date().toISOString()
           }).eq('id', this.escrowId);
+          if (updateError) throw updateError;
 
           this.uploadBtn.disabled = false;
           this.uploadBtn.textContent = 'Upload File & Submit Proof';
@@ -980,14 +1032,43 @@ document.documentElement.classList.add('js-enabled');
         this.approveBtn.addEventListener('click', async () => {
           if (!window.baxisWallet) return alert('Wallet provider not found. Check wallet.js!');
 
+          const status = this.currentEscrow ? this.currentEscrow.status : 'awaiting_deposit';
+          const rolesBeforeConnect = this.resolveUserRoles(this.currentEscrow);
+
           const signer = await window.baxisWallet.connectWallet();
           if (!signer) return;
 
-          const status = this.currentEscrow ? this.currentEscrow.status : 'awaiting_deposit';
+          this.connectedAddress = await signer.getAddress();
+
+          // If this click was specifically to verify the freelancer's payout wallet, unlock UI and stop here
+          if ((status === 'funds_locked' || status === 'in_review') && rolesBeforeConnect.needsWalletVerify) {
+            this.renderEscrowDetails(this.currentEscrow);
+            const rolesAfterConnect = this.resolveUserRoles(this.currentEscrow);
+            if (rolesAfterConnect.isFreelancer) {
+              this.toast.show({
+                title: 'Payout Wallet Verified',
+                message: 'You can now upload deliverables below.',
+                type: 'success'
+              });
+              const uploadCard = document.querySelector('.deliverable-upload-card');
+              if (uploadCard) uploadCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } else {
+              this.toast.show({
+                title: 'Wrong Wallet Connected',
+                message: rolesAfterConnect.expectedFreelancerWallet
+                  ? `Switch to ${shortenAddress(rolesAfterConnect.expectedFreelancerWallet)} in your wallet to unlock uploads.`
+                  : 'Connected wallet does not match the freelancer payout address on this contract.',
+                type: 'rust'
+              });
+            }
+            return;
+          }
+
+          const roles = this.resolveUserRoles(this.currentEscrow);
 
           if (status === 'awaiting_deposit') {
             await this.executeOnChainDeposit(signer);
-          } else if (status === 'in_review' && this.isFreelancerUser()) {
+          } else if (status === 'in_review' && roles.isFreelancer) {
             await this.executeOnChainClaim(signer);
           } else {
             await this.executeOnChainRelease(signer);
@@ -1130,6 +1211,9 @@ document.documentElement.classList.add('js-enabled');
 
           await supabase.from('escrows').update(updatePayload).eq('id', this.escrowId);
         }
+
+        this.onChainClient = userAddr;
+        this.onChainFreelancer = freelancerAddr;
 
         if (this.currentEscrow) {
           this.currentEscrow.status = 'funds_locked';
@@ -1542,7 +1626,7 @@ document.documentElement.classList.add('js-enabled');
           const payoutInfo = (dispute.freelancer_payout_amount !== undefined && dispute.client_refund_amount !== undefined)
             ? `Settlement: $${escapeHtml(dispute.freelancer_payout_amount)} USDC Freelancer / $${escapeHtml(dispute.client_refund_amount)} USDC Client. `
             : '';
-          hubDesc.innerHTML = `<strong style="color: #10B981;">Dispute Resolved by Baxis Arbitrator.</strong> ${payoutInfo}Notes: "${dispute.resolution_notes || 'Case closed.'}"`;
+          hubDesc.innerHTML = `<strong style="color: #10B981;">Dispute Resolved by Baxis Arbitrator.</strong> ${payoutInfo}Notes: "${escapeHtml(dispute.resolution_notes || 'Case closed.')}"`;
         }
 
       } else {
@@ -1571,7 +1655,7 @@ document.documentElement.classList.add('js-enabled');
         }
 
         if (hubDesc) {
-          hubDesc.innerHTML = `<strong style="color: #EF4444;">Contract Locked in Dispute.</strong> Reason: "${dispute.reason}". Awaiting Baxis Arbitrator review.`;
+          hubDesc.innerHTML = `<strong style="color: #EF4444;">Contract Locked in Dispute.</strong> Reason: "${escapeHtml(dispute.reason)}". Awaiting Baxis Arbitrator review.`;
         }
       }
 
