@@ -284,11 +284,13 @@
       this.revealUI();
 
       if (this.isProtectedPage()) {
-        if (reason !== 'Session expired.') {
+        const isAuthRequired = reason !== 'Session expired.';
+        if (isAuthRequired) {
           this.savePendingRedirect();
         }
-        console.info(`[BaxisSecurity] Redirecting to index.html (${reason || 'Unauthorized'})`);
-        window.location.href = 'index.html';
+        const target = isAuthRequired ? 'auth.html' : 'index.html';
+        console.info(`[BaxisSecurity] Redirecting to ${target} (${reason || 'Unauthorized'})`);
+        window.location.href = target;
       }
     }
 
