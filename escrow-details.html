@@ -227,11 +227,16 @@
                 <button class="btn btn-primary btn-lg" id="btn-approve-release">
                   <span>Approve & Release Payment</span>
                 </button>
+                <button type="button" class="btn btn-secondary btn-lg" id="btn-start-auto-release" hidden style="display: none;">
+                  <span>Start 48h Auto-Release Timer</span>
+                </button>
                 <button class="btn btn-rust-outline btn-lg" id="btn-raise-dispute">
                   <span>Raise Dispute</span>
                 </button>
               </div>
-            </div>
+              <p id="auto-release-helper-note" hidden style="display: none; margin-top: 0.75rem; font-size: 0.8125rem; color: rgba(255, 255, 255, 0.62); line-height: 1.5;">
+                Optional: Protect yourself if the client goes silent. Confirm once in your wallet to start the on-chain countdown so you can auto-claim if they don't respond.
+              </p>
 
             <!-- Content Tabs Card (Deliverables / Terms / Audit Trail) -->
             <div class="details-card content-tabs-card">
