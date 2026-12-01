@@ -8,6 +8,15 @@ document.documentElement.classList.add('js-enabled');
 (function () {
   'use strict';
 
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   const System = {
     getInitials(name) {
       if (!name || !name.trim()) return 'BX';
@@ -90,8 +99,8 @@ document.documentElement.classList.add('js-enabled');
       toast.innerHTML = `
         <span style="color: ${colors[type] || colors.info}; font-weight: 700; font-size: 16px;">•</span>
         <div style="flex: 1;">
-          <div style="font-weight: 600; margin-bottom: 2px;">${title}</div>
-          <div style="font-size: 12px; color: #9CA3AF;">${message}</div>
+          <div style="font-weight: 600; margin-bottom: 2px;">${escapeHtml(title)}</div>
+          <div style="font-size: 12px; color: #9CA3AF;">${escapeHtml(message)}</div>
         </div>
       `;
 
@@ -206,11 +215,9 @@ document.documentElement.classList.add('js-enabled');
     async resolveTargetUser() {
       const supabase = this.getSupabase();
 
-      // 1. Check for ?id= in URL
       const urlParams = new URLSearchParams(window.location.search);
       const urlUserId = urlParams.get('id')?.trim() || '';
 
-      // 2. Check for active login session
       if (supabase) {
         const { data } = await supabase.auth.getSession();
         const session = data?.session;
@@ -221,18 +228,15 @@ document.documentElement.classList.add('js-enabled');
       }
 
       if (urlUserId) {
-        // Someone clicked a shared link (e.g. profile.html?id=...)
         this.targetProfileId = urlUserId;
         this.isOwner = (this.currentLoggedInId === urlUserId);
         return true;
       } else if (this.currentLoggedInId) {
-        // Logged-in user viewing their own default profile
         this.targetProfileId = this.currentLoggedInId;
         this.isOwner = true;
         return true;
       } else {
-        // Not logged in and no user ID was provided in URL -> Redirect to home/login
-        window.location.href = 'index.html';
+        window.location.href = 'auth.html';
         return false;
       }
     }
@@ -332,14 +336,12 @@ document.documentElement.classList.add('js-enabled');
       if (!supabase || !this.targetProfileId) return;
 
       try {
-        // Query target profile by ID (Works for public guests without login!)
         const { data: profile } = await supabase
           .from('profiles')
           .select('*')
           .eq('id', this.targetProfileId)
           .maybeSingle();
 
-        // Cached avatar fallback if owner
         const cachedAvatar = this.isOwner ? localStorage.getItem(`baxis_avatar_${this.targetProfileId}`) : null;
         this.currentAvatarUrl = profile?.avatar_url || cachedAvatar || null;
 
@@ -356,16 +358,27 @@ document.documentElement.classList.add('js-enabled');
 
         if (this.isOwner) {
           this.populateEditForm(activeProfile);
-        }
 
-        // Fetch verified escrow history for this user
-        const { data: escrows } = await supabase
-          .from('escrows')
-          .select('*')
-          .or(`client_id.eq.${this.targetProfileId},freelancer_id.eq.${this.targetProfileId},creator_id.eq.${this.targetProfileId}`);
+          // Owner queries their own deals (allowed by strict RLS)
+          const { data: escrows } = await supabase
+            .from('escrows')
+            .select('*')
+            .or(`client_id.eq.${this.targetProfileId},freelancer_id.eq.${this.targetProfileId},creator_id.eq.${this.targetProfileId}`);
 
-        if (escrows) {
-          this.renderStatsAndHistory(escrows);
+          if (escrows) {
+            this.renderStatsAndHistory(escrows);
+          }
+        } else {
+          // Public Trust Card uses safe read-only RPC (no private IDs or counterparty addresses exposed)
+          const { data: trustStats } = await supabase
+            .rpc('get_public_trust_stats', { p_user_id: this.targetProfileId })
+            .maybeSingle();
+
+          if (trustStats) {
+            this.renderPublicTrustStats(trustStats);
+          } else {
+            this.renderStatsAndHistory([]);
+          }
         }
 
       } catch (err) {
@@ -377,7 +390,6 @@ document.documentElement.classList.add('js-enabled');
       const displayName = profile.display_name || 'Member Account';
       const initials = System.getInitials(displayName);
 
-      // Name & Job
       const nameEl = document.getElementById('profile-display-name');
       if (nameEl) nameEl.textContent = displayName;
 
@@ -387,11 +399,9 @@ document.documentElement.classList.add('js-enabled');
       const jobEl = document.getElementById('profile-job-title');
       if (jobEl) jobEl.textContent = profile.job_title || 'Digital Contract Member';
 
-      // Bio
       const bioEl = document.getElementById('profile-bio-display');
       if (bioEl) bioEl.textContent = profile.bio || 'Digital Contract Member on Baxis Protocol.';
 
-      // Sidebar (if logged in)
       if (this.isOwner) {
         const sbNameEl = document.getElementById('sidebar-user-name');
         if (sbNameEl) sbNameEl.textContent = displayName;
@@ -400,11 +410,9 @@ document.documentElement.classList.add('js-enabled');
         if (sbAvatarEl) sbAvatarEl.textContent = initials;
       }
 
-      // Avatars
       const avatarUrl = profile.avatar_url || this.currentAvatarUrl;
       this.updateAvatarUI(avatarUrl, initials);
 
-      // ENS Handle
       const ensBadge = document.getElementById('profile-ens-badge');
       const displayEns = document.getElementById('display-ens');
       const statusEns = document.getElementById('status-ens');
@@ -428,7 +436,6 @@ document.documentElement.classList.add('js-enabled');
         }
       }
 
-      // Twitter / X
       const displayTw = document.getElementById('display-twitter');
       const statusTw = document.getElementById('status-twitter');
       if (profile.twitter_handle) {
@@ -445,7 +452,6 @@ document.documentElement.classList.add('js-enabled');
         }
       }
 
-      // Discord
       const displayDc = document.getElementById('display-discord');
       const statusDc = document.getElementById('status-discord');
       if (profile.discord_handle) {
@@ -626,27 +632,12 @@ document.documentElement.classList.add('js-enabled');
       });
     }
 
-    renderStatsAndHistory(escrows) {
-      let settledVolume = 0;
-      let completedCount = 0;
-
-      escrows.forEach((e) => {
-        const amt = parseFloat(e.amount) || 0;
-        if (e.status === 'released' || e.status === 'funds_locked') {
-          settledVolume += amt;
-        }
-        if (e.status === 'released') {
-          completedCount += 1;
-        }
-      });
-
+    applySummaryMetrics(settledVolume, completedCount) {
       const trustBadgeEl = document.getElementById('profile-trust-badge');
       if (trustBadgeEl) {
-        if (completedCount === 0) {
-          trustBadgeEl.textContent = 'Verified Member';
-        } else {
-          trustBadgeEl.textContent = `100% Success Rate • ${completedCount} Deals`;
-        }
+        trustBadgeEl.textContent = completedCount === 0
+          ? 'Verified Member'
+          : `100% Success Rate • ${completedCount} Deals`;
       }
 
       const settledValEl = document.getElementById('profile-settled-val');
@@ -664,6 +655,66 @@ document.documentElement.classList.add('js-enabled');
 
       const cardDealsEl = document.getElementById('card-stat-deals');
       if (cardDealsEl) cardDealsEl.textContent = completedCount.toString();
+    }
+
+    renderPublicTrustStats(stats) {
+      const settledVolume = parseFloat(stats?.settled_volume) || 0;
+      const completedCount = parseInt(stats?.completed_count, 10) || 0;
+      const deals = Array.isArray(stats?.recent_deals) ? stats.recent_deals : [];
+
+      this.applySummaryMetrics(settledVolume, completedCount);
+
+      const tableBody = document.getElementById('profile-history-table-body');
+      if (!tableBody) return;
+      tableBody.innerHTML = '';
+
+      if (deals.length === 0) {
+        tableBody.innerHTML = `
+          <tr>
+            <td colspan="4" style="padding: 2rem; text-align: center; color: #A0A0A0;">
+              No completed escrow transactions recorded yet.
+            </td>
+          </tr>
+        `;
+        return;
+      }
+
+      const statusMap = {
+        'awaiting_deposit': '<span class="status-pill info">Awaiting Deposit</span>',
+        'funds_locked': '<span class="status-pill green">Funds Locked</span>',
+        'in_review': '<span class="status-pill rust">In Review</span>',
+        'released': '<span class="status-pill green">Released</span>',
+        'disputed': '<span class="status-pill rust">Disputed</span>'
+      };
+
+      deals.forEach((deal) => {
+        const tr = document.createElement('tr');
+        const formattedAmount = `$${parseFloat(deal.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} ${escapeHtml(deal.currency || 'USDC')}`;
+        tr.innerHTML = `
+          <td><span style="font-weight: 600;">${escapeHtml(deal.title || 'Escrow Agreement')}</span></td>
+          <td><span style="font-family: var(--font-mono); font-size: 12px; color: #A0A0A0;">Verified Party</span></td>
+          <td><span class="amount-bold">${formattedAmount}</span></td>
+          <td>${statusMap[deal.status] || escapeHtml(deal.status)}</td>
+        `;
+        tableBody.appendChild(tr);
+      });
+    }
+
+    renderStatsAndHistory(escrows) {
+      let settledVolume = 0;
+      let completedCount = 0;
+
+      escrows.forEach((e) => {
+        const amt = parseFloat(e.amount) || 0;
+        if (e.status === 'released' || e.status === 'funds_locked') {
+          settledVolume += amt;
+        }
+        if (e.status === 'released') {
+          completedCount += 1;
+        }
+      });
+
+      this.applySummaryMetrics(settledVolume, completedCount);
 
       const tableBody = document.getElementById('profile-history-table-body');
       if (!tableBody) return;
@@ -682,7 +733,7 @@ document.documentElement.classList.add('js-enabled');
 
       escrows.forEach((deal) => {
         const tr = document.createElement('tr');
-        const formattedAmount = `$${parseFloat(deal.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} ${deal.currency || 'USDC'}`;
+        const formattedAmount = `$${parseFloat(deal.amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} ${escapeHtml(deal.currency || 'USDC')}`;
         const statusMap = {
           'awaiting_deposit': '<span class="status-pill info">Awaiting Deposit</span>',
           'funds_locked': '<span class="status-pill green">Funds Locked</span>',
@@ -692,14 +743,14 @@ document.documentElement.classList.add('js-enabled');
         };
 
         const titleCell = this.isOwner
-          ? `<a href="escrow-details.html?id=${deal.id}" style="font-weight: 600;">${deal.title || 'Escrow Agreement'}</a>`
-          : `<span style="font-weight: 600;">${deal.title || 'Escrow Agreement'}</span>`;
+          ? `<a href="escrow-details.html?id=${encodeURIComponent(deal.id)}" style="font-weight: 600;">${escapeHtml(deal.title || 'Escrow Agreement')}</a>`
+          : `<span style="font-weight: 600;">${escapeHtml(deal.title || 'Escrow Agreement')}</span>`;
 
         tr.innerHTML = `
           <td>${titleCell}</td>
-          <td><span style="font-family: var(--font-mono); font-size: 12px; color: #A0A0A0;">${deal.counterparty_identifier || '0x...'}</span></td>
+          <td><span style="font-family: var(--font-mono); font-size: 12px; color: #A0A0A0;">${escapeHtml(deal.counterparty_identifier || '0x...')}</span></td>
           <td><span class="amount-bold">${formattedAmount}</span></td>
-          <td>${statusMap[deal.status] || deal.status}</td>
+          <td>${statusMap[deal.status] || escapeHtml(deal.status)}</td>
         `;
 
         tableBody.appendChild(tr);

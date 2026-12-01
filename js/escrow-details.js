@@ -310,6 +310,19 @@ document.documentElement.classList.add('js-enabled');
       return this.resolveUserRoles(escrow).isFreelancer;
     }
 
+    getFreelancerClaimPatch(escrow = this.currentEscrow) {
+      if (
+        escrow &&
+        !escrow.freelancer_id &&
+        this.currentUserId &&
+        this.currentUserId !== escrow.client_id &&
+        this.currentUserId !== escrow.creator_id
+      ) {
+        return { freelancer_id: this.currentUserId };
+      }
+      return {};
+    }
+
     getWindowLabel(escrow) {
       const hours = escrow?.auto_release_hours || 48;
       return hours === 168 ? '7d' : `${hours}h`;
@@ -538,6 +551,7 @@ document.documentElement.classList.add('js-enabled');
         let targetId = this.escrowId;
 
         if (targetId) {
+          // 1. Direct participant lookup (enforced by strict RLS)
           const { data } = await supabase
             .from('escrows')
             .select('*')
@@ -548,6 +562,18 @@ document.documentElement.classList.add('js-enabled');
             this.currentEscrow = data;
             this.syncBrowserUrl(targetId);
             this.renderEscrowDetails(data);
+            return;
+          }
+
+          // 2. Invite fallback for unassigned counterparty opening a shared ?id= link
+          const { data: inviteData } = await supabase
+            .rpc('get_escrow_by_invite', { p_escrow_id: String(targetId) })
+            .maybeSingle();
+
+          if (inviteData) {
+            this.currentEscrow = inviteData;
+            this.syncBrowserUrl(targetId);
+            this.renderEscrowDetails(inviteData);
             return;
           }
         }
@@ -675,11 +701,18 @@ document.documentElement.classList.add('js-enabled');
 
         if (this.currentEscrow) {
           const statusChanged = dbStatus && this.currentEscrow.status !== dbStatus;
-          if (statusChanged) {
-            if (supabase) {
-              await supabase.from('escrows').update({ status: dbStatus }).eq('id', this.escrowId);
+          if (statusChanged && supabase) {
+            try {
+              const { error: syncErr } = await supabase
+                .from('escrows')
+                .update({ status: dbStatus })
+                .eq('id', this.escrowId);
+              if (!syncErr) {
+                this.currentEscrow.status = dbStatus;
+              }
+            } catch (syncCatch) {
+              console.warn('Status sync skipped:', syncCatch);
             }
-            this.currentEscrow.status = dbStatus;
           }
           if (statusChanged || statusNum === 1 || statusNum === 2 || this.onChainFreelancer || this.onChainClient) {
             this.renderEscrowDetails(this.currentEscrow);
@@ -953,11 +986,21 @@ document.documentElement.classList.add('js-enabled');
           }]);
           if (delivError) throw delivError;
 
-          const { error: updateError } = await supabase.from('escrows').update({
+          const escrowUpdate = {
             status: 'in_review',
-            submitted_at: new Date().toISOString()
-          }).eq('id', this.escrowId);
+            submitted_at: new Date().toISOString(),
+            ...this.getFreelancerClaimPatch()
+          };
+
+          const { error: updateError } = await supabase
+            .from('escrows')
+            .update(escrowUpdate)
+            .eq('id', this.escrowId);
           if (updateError) throw updateError;
+
+          if (escrowUpdate.freelancer_id && this.currentEscrow) {
+            this.currentEscrow.freelancer_id = escrowUpdate.freelancer_id;
+          }
 
           this.uploadBtn.disabled = false;
           this.uploadBtn.textContent = 'Upload File & Submit Proof';
@@ -1091,10 +1134,17 @@ document.documentElement.classList.add('js-enabled');
         const supabase = this.getSupabase();
         if (supabase) {
           try {
+            const timerUpdate = {
+              submitted_at: new Date().toISOString(),
+              ...this.getFreelancerClaimPatch()
+            };
             await supabase
               .from('escrows')
-              .update({ submitted_at: new Date().toISOString() })
+              .update(timerUpdate)
               .eq('id', this.escrowId);
+            if (timerUpdate.freelancer_id && this.currentEscrow) {
+              this.currentEscrow.freelancer_id = timerUpdate.freelancer_id;
+            }
           } catch (dbErr) {
             console.warn('Timer timestamp sync warning:', dbErr);
           }
@@ -1238,7 +1288,15 @@ document.documentElement.classList.add('js-enabled');
             updatePayload.client_id = this.currentUserId;
           }
 
-          await supabase.from('escrows').update(updatePayload).eq('id', this.escrowId);
+          const { error: dbUpdateErr } = await supabase
+            .from('escrows')
+            .update(updatePayload)
+            .eq('id', this.escrowId);
+          if (dbUpdateErr) throw dbUpdateErr;
+
+          if (updatePayload.client_id && this.currentEscrow) {
+            this.currentEscrow.client_id = updatePayload.client_id;
+          }
         }
 
         this.onChainStatus = 1;
@@ -1310,11 +1368,12 @@ document.documentElement.classList.add('js-enabled');
 
         const supabase = this.getSupabase();
         if (supabase) {
-          await supabase.from('escrows').update({
+          const { error: releaseDbErr } = await supabase.from('escrows').update({
             status: 'released',
             released_at: new Date().toISOString(),
             release_tx_hash: txHash
           }).eq('id', this.escrowId);
+          if (releaseDbErr) throw releaseDbErr;
         }
 
         this.toast.show({
@@ -1383,11 +1442,17 @@ document.documentElement.classList.add('js-enabled');
 
         const supabase = this.getSupabase();
         if (supabase) {
-          await supabase.from('escrows').update({
+          const claimUpdate = {
             status: 'released',
             released_at: new Date().toISOString(),
-            release_tx_hash: txHash
-          }).eq('id', this.escrowId);
+            release_tx_hash: txHash,
+            ...this.getFreelancerClaimPatch()
+          };
+          const { error: claimDbErr } = await supabase
+            .from('escrows')
+            .update(claimUpdate)
+            .eq('id', this.escrowId);
+          if (claimDbErr) throw claimDbErr;
         }
 
         this.toast.show({
@@ -1584,7 +1649,14 @@ document.documentElement.classList.add('js-enabled');
           if (window.appInstance) {
             const supabase = window.appInstance.getSupabase();
             if (supabase) {
-              await supabase.from('escrows').update({ status: 'disputed' }).eq('id', currentEscrow.gigId);
+              const disputeEscrowUpdate = {
+                status: 'disputed',
+                ...window.appInstance.getFreelancerClaimPatch()
+              };
+              await supabase.from('escrows').update(disputeEscrowUpdate).eq('id', currentEscrow.gigId);
+              if (disputeEscrowUpdate.freelancer_id && window.appInstance.currentEscrow) {
+                window.appInstance.currentEscrow.freelancer_id = disputeEscrowUpdate.freelancer_id;
+              }
             }
           }
 
