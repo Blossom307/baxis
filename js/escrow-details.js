@@ -528,8 +528,10 @@ document.documentElement.classList.add('js-enabled');
     async init() {
       const supabase = this.getSupabase();
       if (supabase) {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session) this.currentUserId = session.user.id;
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData?.session?.user) {
+          this.currentUserId = sessionData.session.user.id;
+        }
       }
 
       await this.fetchEscrowFromDatabase();
@@ -583,7 +585,8 @@ document.documentElement.classList.add('js-enabled');
           }
         }
 
-        const { data: { session } } = await supabase.auth.getSession();
+        const { data: sessionData } = await supabase.auth.getSession();
+        const session = sessionData?.session;
         if (session) {
           this.currentUserId = session.user.id;
           const { data: userDeals } = await supabase
@@ -931,7 +934,7 @@ document.documentElement.classList.add('js-enabled');
     }
 
     /* ==========================================================================
-       FILE UPLOAD ENGINE (SUPABASE STORAGE — ZERO WALLET POPUP)
+       FILE UPLOAD ENGINE (SUPABASE STORAGE + ATOMIC RPC — ZERO WALLET POPUP)
        ========================================================================== */
     bindFileUpload() {
       const fileInput = document.getElementById('deliverable-file-input');
@@ -968,6 +971,11 @@ document.documentElement.classList.add('js-enabled');
           return;
         }
 
+        if (!this.escrowId) {
+          this.toast.show({ title: 'No Active Contract', message: 'Missing contract ID.', type: 'rust' });
+          return;
+        }
+
         this.uploadBtn.disabled = true;
         this.uploadBtn.textContent = 'Uploading File to Vault...';
 
@@ -979,35 +987,24 @@ document.documentElement.classList.add('js-enabled');
             .upload(filePath, file, { cacheControl: '3600', upsert: true });
 
           if (uploadError) throw uploadError;
+
           const { data: urlData } = supabase.storage.from('deliverables-vault').getPublicUrl(filePath);
 
-          // 1. Update escrow first so freelancer_id is claimed before deliverables RLS checks e.freelancer_id = auth.uid()
-          const escrowUpdate = {
-            status: 'in_review',
-            submitted_at: new Date().toISOString(),
-            ...this.getFreelancerClaimPatch()
-          };
+          const { error: submitError } = await supabase.rpc('submit_deliverable', {
+            p_escrow_id: String(this.escrowId),
+            p_title: title,
+            p_proof_url: urlData.publicUrl,
+            p_description: `File:${escapeHtml(file.name)} (${(file.size / 1024 / 1024).toFixed(2)} MB)`
+          });
+          if (submitError) throw submitError;
 
-          const { error: updateError } = await supabase
-            .from('escrows')
-            .update(escrowUpdate)
-            .eq('id', this.escrowId);
-          if (updateError) throw updateError;
-
-          if (escrowUpdate.freelancer_id && this.currentEscrow) {
-            this.currentEscrow.freelancer_id = escrowUpdate.freelancer_id;
+          if (this.currentEscrow) {
+            this.currentEscrow.status = 'in_review';
+            if (!this.currentEscrow.freelancer_id && this.currentUserId && this.currentUserId !== this.currentEscrow.client_id) {
+              this.currentEscrow.freelancer_id = this.currentUserId;
+            }
           }
 
-          // 2. Insert deliverable row (now e.freelancer_id === auth.uid() passes RLS)
-          const { error: delivError } = await supabase.from('deliverables').insert([{
-            escrow_id: this.escrowId,
-            title: title,
-            proof_url: urlData.publicUrl,
-            description: `File:${escapeHtml(file.name)} (${(file.size / 1024 / 1024).toFixed(2)} MB)`
-          }]);
-          if (delivError) throw delivError;
-
-          
           this.uploadBtn.disabled = false;
           this.uploadBtn.textContent = 'Upload File & Submit Proof';
           if (fileInput) fileInput.value = '';
