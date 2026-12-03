@@ -1609,6 +1609,9 @@ document.documentElement.classList.add('js-enabled');
           return;
         }
 
+        let createdDispute = null;
+        let onChainDisputed = false;
+
         try {
           setSubmitLoading(true);
 
@@ -1633,6 +1636,7 @@ document.documentElement.classList.add('js-enabled');
             reason: reason,
             files: selectedFiles
           });
+          createdDispute = dispute;
 
           if (!window.baxisWallet) {
             throw new Error('Connect your wallet to raise a dispute on-chain.');
@@ -1663,6 +1667,8 @@ document.documentElement.classList.add('js-enabled');
             throw new Error('The on-chain dispute transaction failed.');
           }
 
+          onChainDisputed = true;
+
           if (window.appInstance) {
             const supabase = window.appInstance.getSupabase();
             if (supabase) {
@@ -1682,6 +1688,9 @@ document.documentElement.classList.add('js-enabled');
 
         } catch (err) {
           console.error('=== DISPUTE SUBMISSION DETAILED ERROR ===', err);
+          if (createdDispute && !onChainDisputed && window.disputeService?.deleteDispute) {
+            await window.disputeService.deleteDispute(createdDispute.id);
+          }
           showError(err.message || 'Failed to submit dispute. Check console for details.');
         } finally {
           setSubmitLoading(false);

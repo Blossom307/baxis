@@ -61,6 +61,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Rounds to 6 decimals (1 USDC base unit) so typed values match what the contract can represent
   const round6 = (n) => Math.round(n * 1e6) / 1e6;
 
+  // Resolves the active injected wallet provider (EIP-6963, Trust Wallet, Coinbase Wallet, or MetaMask)
+  const getEthProvider = () => {
+    if (window.baxisWallet && typeof window.baxisWallet.getInjectedProvider === 'function') {
+      const walletProvider = window.baxisWallet.getInjectedProvider();
+      if (walletProvider) return walletProvider;
+    }
+    return window.ethereum || window.coinbaseWalletExtension || window.trustwallet || null;
+  };
+
   // --- PRESET SETTLEMENT BUTTON HANDLERS ---
   const btnPresetClient = document.getElementById('btn-preset-client');
   const btnPresetSplit = document.getElementById('btn-preset-split');
@@ -198,14 +207,23 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Read the real amount and dispute state from the contract (source of truth).
     // If this fails we stop instead of guessing an amount.
-    if (!window.ethereum) {
+    const readEthProvider = getEthProvider();
+    if (!readEthProvider) {
       activeDispute = null;
       return alert('A wallet is required to read the escrow from the contract.');
     }
 
     try {
-      const readProvider = new ethers.BrowserProvider(window.ethereum);
-      const readNetwork = await readProvider.getNetwork();
+      let readProvider = new ethers.BrowserProvider(readEthProvider);
+      let readNetwork = await readProvider.getNetwork();
+     if (readNetwork.chainId !== 8453n && window.baxisWallet?.connectWallet) {
+        const signer = await window.baxisWallet.connectWallet();
+        const switchedProvider = getEthProvider();
+        if (signer && switchedProvider) {
+          readProvider = new ethers.BrowserProvider(switchedProvider);
+          readNetwork = await readProvider.getNetwork();
+        }
+      }
       if (readNetwork.chainId !== 8453n) {
         activeDispute = null;
         return alert('Wrong network. Switch your wallet to Base mainnet and try again.');
@@ -289,7 +307,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const clientRefund = round6(parseFloat(inputClient.value) || 0);
       const notes = inputNotes ? inputNotes.value.trim() : '';
 
-      if (!window.ethereum) return alert('MetaMask wallet required to execute on-chain resolution.');
+      const hasWallet = Boolean(window.baxisWallet || getEthProvider());
+      if (!hasWallet) return alert('A Web3 wallet is required to execute on-chain resolution.');
 
       // Validation: the split must add up to the escrow amount
       // (half a base unit of tolerance covers floating-point noise only)
@@ -305,13 +324,27 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnExecute.disabled = true;
         btnText.textContent = 'Confirming On-Chain Tx...';
 
-        const provider = new ethers.BrowserProvider(window.ethereum);
+        let signer = null;
+        let ethProvider = null;
+
+        if (window.baxisWallet) {
+          signer = await window.baxisWallet.connectWallet();
+          if (!signer) throw new Error('Wallet connection was cancelled.');
+          ethProvider = window.baxisWallet.getInjectedProvider();
+        } else {
+          ethProvider = getEthProvider();
+          const tempProvider = new ethers.BrowserProvider(ethProvider);
+          signer = await tempProvider.getSigner();
+        }
+
+        if (!ethProvider) throw new Error('Wallet provider unavailable.');
+
+        const provider = new ethers.BrowserProvider(ethProvider);
 
         // Safety: refuse to send on the wrong network
         const network = await provider.getNetwork();
         if (network.chainId !== 8453n) throw new Error('Wrong network. Switch your wallet to Base mainnet.');
 
-        const signer = await provider.getSigner();
         const userAddr = await signer.getAddress();
 
         // Safe Human-Readable ABI definition for resolveDispute
@@ -339,7 +372,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           throw new Error('The contract would reject this settlement. Check that this wallet is the owner or an arbitrator and that the escrow is disputed on-chain.');
         }
 
-        const txHash = await window.ethereum.request({
+        const txHash = await ethProvider.request({
           method: 'eth_sendTransaction',
           params: [{
             from: userAddr,
