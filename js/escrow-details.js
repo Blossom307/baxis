@@ -979,17 +979,9 @@ document.documentElement.classList.add('js-enabled');
             .upload(filePath, file, { cacheControl: '3600', upsert: true });
 
           if (uploadError) throw uploadError;
-
           const { data: urlData } = supabase.storage.from('deliverables-vault').getPublicUrl(filePath);
 
-          const { error: delivError } = await supabase.from('deliverables').insert([{
-            escrow_id: this.escrowId,
-            title: title,
-            proof_url: urlData.publicUrl,
-            description: `File:${escapeHtml(file.name)} (${(file.size / 1024 / 1024).toFixed(2)} MB)`
-          }]);
-          if (delivError) throw delivError;
-
+          // 1. Update escrow first so freelancer_id is claimed before deliverables RLS checks e.freelancer_id = auth.uid()
           const escrowUpdate = {
             status: 'in_review',
             submitted_at: new Date().toISOString(),
@@ -1006,6 +998,16 @@ document.documentElement.classList.add('js-enabled');
             this.currentEscrow.freelancer_id = escrowUpdate.freelancer_id;
           }
 
+          // 2. Insert deliverable row (now e.freelancer_id === auth.uid() passes RLS)
+          const { error: delivError } = await supabase.from('deliverables').insert([{
+            escrow_id: this.escrowId,
+            title: title,
+            proof_url: urlData.publicUrl,
+            description: `File:${escapeHtml(file.name)} (${(file.size / 1024 / 1024).toFixed(2)} MB)`
+          }]);
+          if (delivError) throw delivError;
+
+          
           this.uploadBtn.disabled = false;
           this.uploadBtn.textContent = 'Upload File & Submit Proof';
           if (fileInput) fileInput.value = '';
