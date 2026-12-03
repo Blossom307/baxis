@@ -313,17 +313,20 @@ document.documentElement.classList.add('js-enabled');
                 if (signer) {
                   payoutWallet = await signer.getAddress();
                 }
-              } else if (window.ethereum) {
-                try {
-                  const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
-                  if (accounts && accounts.length > 0) {
-                    payoutWallet = accounts[0];
+              } else {
+                const injectedProvider = window.ethereum || window.coinbaseWalletExtension || window.trustwallet || null;
+                if (injectedProvider) {
+                  try {
+                    const accounts = await injectedProvider.request({ method: 'eth_requestAccounts' });
+                    if (accounts && accounts.length > 0) {
+                      payoutWallet = accounts[0];
+                    }
+                  } catch (walletErr) {
+                    throw new Error('Please connect your payout wallet first so your client knows where to send payment.');
                   }
-                } catch (walletErr) {
-                  throw new Error('Please connect your payout wallet first so your client knows where to send payment.');
                 }
               }
-
+              
               if (!/^0x[a-fA-F0-9]{40}$/.test(payoutWallet)) {
                 throw new Error('Payout wallet required. Please connect your wallet on the Dashboard before generating a payment request link.');
               }

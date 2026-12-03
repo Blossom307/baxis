@@ -263,6 +263,14 @@ document.documentElement.classList.add('js-enabled');
       return null;
     }
 
+    getEthereumProvider() {
+      if (window.baxisWallet && typeof window.baxisWallet.getInjectedProvider === 'function') {
+        const walletProvider = window.baxisWallet.getInjectedProvider();
+        if (walletProvider) return walletProvider;
+      }
+      return window.ethereum || window.coinbaseWalletExtension || window.trustwallet || null;
+    }
+
     getEscrowIdFromURL() {
       const urlParams = new URLSearchParams(window.location.search);
       return urlParams.get('id');
@@ -293,7 +301,6 @@ document.documentElement.classList.add('js-enabled');
       if (!clientId && escrow.creator_role === 'client') clientId = escrow.creator_id;
       if (!freelancerId && escrow.creator_role === 'freelancer') freelancerId = escrow.creator_id;
 
-      // User is freelancer if freelancerId matches OR if this is a client-created deal (clientId exists, freelancerId empty) and viewer is not the client
       const isFreelancer = Boolean(
         this.currentUserId &&
         (this.currentUserId === freelancerId || (clientId && !freelancerId && this.currentUserId !== clientId))
@@ -551,7 +558,6 @@ document.documentElement.classList.add('js-enabled');
         let targetId = this.escrowId;
 
         if (targetId) {
-          // 1. Direct participant lookup (enforced by strict RLS)
           const { data } = await supabase
             .from('escrows')
             .select('*')
@@ -565,7 +571,6 @@ document.documentElement.classList.add('js-enabled');
             return;
           }
 
-          // 2. Invite fallback for unassigned counterparty opening a shared ?id= link
           const { data: inviteData } = await supabase
             .rpc('get_escrow_by_invite', { p_escrow_id: String(targetId) })
             .maybeSingle();
@@ -646,11 +651,12 @@ document.documentElement.classList.add('js-enabled');
     }
 
     async verifyOnChainContractState() {
-      if (!window.ethereum || !this.escrowId) return;
+      const ethProvider = this.getEthereumProvider();
+      if (!ethProvider || !this.escrowId) return;
 
       try {
         this.onChainLoadFailed = false;
-        const provider = new ethers.BrowserProvider(window.ethereum);
+        const provider = new ethers.BrowserProvider(ethProvider);
         const baxisContract = new ethers.Contract(BAXIS_CONTRACT_ADDRESS, BAXIS_CONTRACT_ABI, provider);
         const bytes32GigId = typeof getGigIdBytes32 === 'function' ? getGigIdBytes32(this.escrowId) : ethers.id(this.escrowId);
 
@@ -683,7 +689,6 @@ document.documentElement.classList.add('js-enabled');
 
         let dbStatus = null;
         if (statusNum === 1) {
-          // Do not overwrite 'in_review' back to 'funds_locked' after off-chain deliverable upload
           if (this.currentEscrow?.status === 'awaiting_deposit') {
             dbStatus = 'funds_locked';
           }
@@ -823,7 +828,6 @@ document.documentElement.classList.add('js-enabled');
       this.renderTermsAndMeta(escrow, roles);
       this.populatePartiesUI(escrow);
 
-      // HIDE FILE UPLOAD DROPZONE FOR CLIENTS (ONLY FREELANCER SEES FILE DROPZONE)
       const uploadCard = document.querySelector('.deliverable-upload-card');
       if (uploadCard) {
         if (isFreelancer && (escrow.status === 'funds_locked' || escrow.status === 'in_review')) {
@@ -833,11 +837,11 @@ document.documentElement.classList.add('js-enabled');
         }
       }
 
-      // OPTIONAL "START AUTO-RELEASE TIMER" BUTTON (FREELANCER ONLY, IN_REVIEW, NOT STARTED ON-CHAIN YET)
+      const ethProvider = this.getEthereumProvider();
       const canOfferAutoReleaseStart = Boolean(
         escrow.status === 'in_review' &&
         isFreelancer &&
-        (this.onChainStatus === 1 || !window.ethereum || this.onChainLoadFailed)
+        (this.onChainStatus === 1 || !ethProvider || this.onChainLoadFailed)
       );
 
       if (this.startAutoReleaseBtn) {
@@ -1060,7 +1064,6 @@ document.documentElement.classList.add('js-enabled');
         });
       }
 
-      // Explicit Share Link builder with guaranteed ?id= parameter
       if (this.shareBtn) {
         this.shareBtn.addEventListener('click', () => {
           const targetId = this.escrowId || this.currentEscrow?.id;
@@ -1082,7 +1085,10 @@ document.documentElement.classList.add('js-enabled');
       try {
         this.setAutoReleaseBtnText('Checking Contract Status...', true);
 
-        const provider = new ethers.BrowserProvider(window.ethereum);
+        const ethProvider = this.getEthereumProvider();
+        if (!ethProvider) throw new Error('Wallet provider unavailable.');
+
+        const provider = new ethers.BrowserProvider(ethProvider);
         const baxisContract = new ethers.Contract(BAXIS_CONTRACT_ADDRESS, BAXIS_CONTRACT_ABI, provider);
         const bytes32GigId = typeof getGigIdBytes32 === 'function' ? getGigIdBytes32(this.escrowId) : ethers.id(this.escrowId);
 
@@ -1115,7 +1121,7 @@ document.documentElement.classList.add('js-enabled');
         const contractInterface = new ethers.Interface(BAXIS_CONTRACT_ABI);
         const calldata = contractInterface.encodeFunctionData('submitWork', [bytes32GigId]);
 
-        const txHash = await window.ethereum.request({
+        const txHash = await ethProvider.request({
           method: 'eth_sendTransaction',
           params: [{
             from: userAddr,
@@ -1175,6 +1181,9 @@ document.documentElement.classList.add('js-enabled');
       try {
         this.approveBtn.disabled = true;
         this.setApproveBtnText('Checking On-Chain Allowance...');
+
+        const ethProvider = this.getEthereumProvider();
+        if (!ethProvider) throw new Error('Wallet provider unavailable.');
 
         const userAddr = await signer.getAddress();
         const bytes32GigId = typeof getGigIdBytes32 === 'function' ? getGigIdBytes32(this.escrowId) : ethers.id(this.escrowId);
@@ -1242,7 +1251,6 @@ document.documentElement.classList.add('js-enabled');
         const rawHours = this.currentEscrow?.auto_release_hours || 48;
         const timelockSeconds = Math.max(rawHours * 3600, 86400);
 
-        // Cryptographic terms fingerprint
         const agreementHash = ethers.id(this.currentEscrow.title + (this.currentEscrow.description || ''));
 
         const contractInterface = new ethers.Interface(BAXIS_CONTRACT_ABI);
@@ -1255,7 +1263,7 @@ document.documentElement.classList.add('js-enabled');
           agreementHash
         ]);
 
-        const txHash = await window.ethereum.request({
+        const txHash = await ethProvider.request({
           method: 'eth_sendTransaction',
           params: [{
             from: userAddr,
@@ -1264,9 +1272,8 @@ document.documentElement.classList.add('js-enabled');
           }]
         });
 
-        // WAIT FOR ON-CHAIN CONFIRMATION
         this.setApproveBtnText('Waiting for Blockchain Confirmation...');
-        const provider = new ethers.BrowserProvider(window.ethereum);
+        const provider = new ethers.BrowserProvider(ethProvider);
         const txReceipt = await provider.waitForTransaction(txHash);
 
         if (!txReceipt || txReceipt.status !== 1) {
@@ -1283,7 +1290,6 @@ document.documentElement.classList.add('js-enabled');
             deposit_tx_hash: txHash
           };
 
-          // If client_id was empty, assign depositing user
           if (!this.currentEscrow.client_id && this.currentUserId) {
             updatePayload.client_id = this.currentUserId;
           }
@@ -1342,12 +1348,15 @@ document.documentElement.classList.add('js-enabled');
         this.approveBtn.disabled = true;
         this.setApproveBtnText('Signing On-Chain Release...');
 
+        const ethProvider = this.getEthereumProvider();
+        if (!ethProvider) throw new Error('Wallet provider unavailable.');
+
         const bytes32GigId = typeof getGigIdBytes32 === 'function' ? getGigIdBytes32(this.escrowId) : ethers.id(this.escrowId);
         const contractInterface = new ethers.Interface(BAXIS_CONTRACT_ABI);
         const calldata = contractInterface.encodeFunctionData('releaseFunds', [bytes32GigId]);
 
         const userAddr = await signer.getAddress();
-        const txHash = await window.ethereum.request({
+        const txHash = await ethProvider.request({
           method: 'eth_sendTransaction',
           params: [{
             from: userAddr,
@@ -1357,7 +1366,7 @@ document.documentElement.classList.add('js-enabled');
         });
 
         this.setApproveBtnText('Waiting for Blockchain Confirmation...');
-        const provider = new ethers.BrowserProvider(window.ethereum);
+        const provider = new ethers.BrowserProvider(ethProvider);
         const txReceipt = await provider.waitForTransaction(txHash);
 
         if (!txReceipt || txReceipt.status !== 1) {
@@ -1402,7 +1411,10 @@ document.documentElement.classList.add('js-enabled');
         this.approveBtn.disabled = true;
         this.setApproveBtnText('Verifying Review Window...');
 
-        const provider = new ethers.BrowserProvider(window.ethereum);
+        const ethProvider = this.getEthereumProvider();
+        if (!ethProvider) throw new Error('Wallet provider unavailable.');
+
+        const provider = new ethers.BrowserProvider(ethProvider);
         const baxisContract = new ethers.Contract(BAXIS_CONTRACT_ADDRESS, BAXIS_CONTRACT_ABI, provider);
         const bytes32GigId = typeof getGigIdBytes32 === 'function' ? getGigIdBytes32(this.escrowId) : ethers.id(this.escrowId);
 
@@ -1422,7 +1434,7 @@ document.documentElement.classList.add('js-enabled');
         const contractInterface = new ethers.Interface(BAXIS_CONTRACT_ABI);
         const calldata = contractInterface.encodeFunctionData('claimInspectionPayout', [bytes32GigId]);
 
-        const txHash = await window.ethereum.request({
+        const txHash = await ethProvider.request({
           method: 'eth_sendTransaction',
           params: [{
             from: userAddr,
@@ -1622,12 +1634,17 @@ document.documentElement.classList.add('js-enabled');
             files: selectedFiles
           });
 
-          if (!window.ethereum || !window.baxisWallet) {
+          if (!window.baxisWallet) {
             throw new Error('Connect your wallet to raise a dispute on-chain.');
           }
 
           const signer = await window.baxisWallet.connectWallet();
           if (!signer) throw new Error('Wallet connection was cancelled.');
+
+          const ethProvider = window.appInstance?.getEthereumProvider() || window.baxisWallet?.getInjectedProvider?.() || window.ethereum || window.coinbaseWalletExtension || window.trustwallet;
+          if (!ethProvider) {
+            throw new Error('Wallet provider unavailable.');
+          }
 
           const bytes32GigId = typeof getGigIdBytes32 === 'function' ? getGigIdBytes32(currentEscrow.gigId) : ethers.id(currentEscrow.gigId);
           const evidenceHash = ethers.id(dispute.id);
@@ -1635,12 +1652,12 @@ document.documentElement.classList.add('js-enabled');
           const calldata = contractInterface.encodeFunctionData('raiseDispute', [bytes32GigId, evidenceHash]);
           const userAddr = await signer.getAddress();
 
-          const txHash = await window.ethereum.request({
+          const txHash = await ethProvider.request({
             method: 'eth_sendTransaction',
             params: [{ from: userAddr, to: BAXIS_CONTRACT_ADDRESS, data: calldata }]
           });
 
-          const provider = new ethers.BrowserProvider(window.ethereum);
+          const provider = new ethers.BrowserProvider(ethProvider);
           const receipt = await provider.waitForTransaction(txHash);
           if (!receipt || receipt.status !== 1) {
             throw new Error('The on-chain dispute transaction failed.');
@@ -1743,7 +1760,6 @@ document.documentElement.classList.add('js-enabled');
         }
 
       } else {
-        // ACTIVE OPEN DISPUTE
         if (statusPill) {
           statusPill.className = 'status-pill rust';
         }
