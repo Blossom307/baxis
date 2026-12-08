@@ -436,9 +436,12 @@ document.documentElement.classList.add('js-enabled');
       return null;
     }
 
-    getWindowLabel(escrow) {
+   getWindowLabel(escrow) {
       const hours = escrow?.auto_release_hours || 48;
-      return hours === 168 ? '7d' : `${hours}h`;
+      if (hours >= 72 && hours % 24 === 0) {
+        return `${hours / 24}d`;
+      }
+      return `${hours}h`;
     }
 
     getRemainingReviewLabel() {
@@ -446,6 +449,7 @@ document.documentElement.classList.add('js-enabled');
 
       const remainingSec = this.inspectionDeadline - Math.floor(Date.now() / 1000);
       if (remainingSec <= 0) return 'Expired';
+      if (remainingSec >= 86400) return `${Math.ceil(remainingSec / 86400)}d`;
       if (remainingSec >= 3600) return `${Math.ceil(remainingSec / 3600)}h`;
       return `${Math.max(1, Math.ceil(remainingSec / 60))}m`;
     }

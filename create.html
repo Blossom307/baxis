@@ -223,15 +223,15 @@
                     </select>
                   </div>
 
-                  <div class="form-group">
+                 <div class="form-group">
                     <label for="auto-release-timelock" class="form-label">Client Review Window</label>
                     <select id="auto-release-timelock" class="form-select-sm">
-                      <option value="48">48 Hours (Recommended)</option>
-                      <option value="24">24 Hours</option>
-                      <option value="72">72 Hours</option>
-                      <option value="168">7 Days</option>
+                      <option value="72">3 Days (72 Hours — Quick Tasks)</option>
+                      <option value="168" selected>7 Days (Recommended)</option>
+                      <option value="336">14 Days (Standard Projects)</option>
+                      <option value="720">30 Days (Long-Term Projects)</option>
                     </select>
-                    <span class="field-hint">Time client has to review submitted work before funds auto-release.</span>
+                    <span class="field-hint">How long the client has to review or raise a dispute after work is submitted. For multi-week deals, pick 7–14+ days.</span>
                   </div>
                 </div>
               </div>
