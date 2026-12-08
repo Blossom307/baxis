@@ -781,6 +781,15 @@ document.documentElement.classList.add('js-enabled');
         const statusNum = Number(escrowStruct.status);
         this.onChainStatus = statusNum;
 
+        
+       // Chain is the source of truth: never show "funded" if nothing is locked on-chain
+        if (statusNum === 0 && this.currentEscrow &&
+        ['funds_locked', 'in_review'].includes(this.currentEscrow.status)) {
+        this.currentEscrow = { ...this.currentEscrow, status: 'awaiting_deposit' };
+        this.renderEscrowDetails(this.currentEscrow);
+        return;
+        }
+
         if (escrowStruct.freelancer && escrowStruct.freelancer !== ethers.ZeroAddress) {
           this.onChainFreelancer = escrowStruct.freelancer;
         }
