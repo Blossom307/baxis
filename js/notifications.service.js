@@ -1,7 +1,7 @@
 /**
  * ============================================================================
  * BAXIS PROTOCOL — REAL-TIME NOTIFICATION SERVICE (`js/notifications.service.js`)
- * Compact Preview Panel (Latest 5 Items) + Relative Time + Unified Event Router
+ * Self-contained Navbar Preview (Latest 5) + Live Sync with `notifications.html`
  * ============================================================================
  */
 
@@ -11,13 +11,43 @@ class NotificationService {
     this.notifications = [];
     this.unreadCount = 0;
     this.isOpen = false;
+    this.realtimeChannel = null;
+    this.hasStarted = false;
     this.init();
+  }
+
+  ensureStylesheet() {
+    if (document.querySelector('link[href*="notifications.css"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'css/notifications.css';
+    document.head.appendChild(link);
   }
 
   getClient() {
     if (window.baxisSupabase && window.baxisSupabase.auth) return window.baxisSupabase;
     if (window.supabaseClient && window.supabaseClient.auth) return window.supabaseClient;
     if (window.supabase && window.supabase.auth) return window.supabase;
+    return null;
+  }
+
+  isRead(n) {
+    if (typeof n?.is_read === 'boolean') return n.is_read;
+    if (typeof n?.read === 'boolean') return n.read;
+    return false;
+  }
+
+  resolveLink(n) {
+    const raw = typeof n?.link === 'string' ? n.link.trim() : '';
+    if (raw && raw !== '#') {
+      const lower = raw.toLowerCase();
+      if (!lower.startsWith('javascript:') && !lower.startsWith('data:')) {
+        return raw;
+      }
+    }
+    if (n?.escrow_id) {
+      return `escrow-details.html?id=${encodeURIComponent(n.escrow_id)}`;
+    }
     return null;
   }
 
@@ -40,7 +70,7 @@ class NotificationService {
 
   escapeHtml(str) {
     if (!str) return '';
-    return str
+    return String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
@@ -48,38 +78,57 @@ class NotificationService {
       .replace(/'/g, '&#039;');
   }
 
- async init() {
-  const start = async () => {
-    const supabase = this.getClient();
-    if (!supabase) {
-      console.error('[NotificationService] No Supabase client found on window.');
-      return;
-    }
-
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) {
-      console.warn('[NotificationService] No active session.');
-      return;
-    }
-
-    this.currentUserId = session.user.id;
-    this.injectBellUI();
-    await this.loadNotifications();
-    this.subscribeRealtime();
-  };
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', start);
-  } else {
-    start();
+  broadcastUpdate(detail = {}) {
+    window.dispatchEvent(new CustomEvent('baxis:notifications-updated', {
+      detail: {
+        unreadCount: this.unreadCount,
+        notifications: this.notifications,
+        ...detail
+      }
+    }));
   }
-}
+
+  init() {
+    const start = async () => {
+      if (this.hasStarted) return;
+      this.hasStarted = true;
+
+      this.ensureStylesheet();
+
+      const topbarActions = document.querySelector('.topbar-actions');
+      if (!topbarActions) return;
+
+      // Inject bell immediately with [hidden] on the dropdown so nothing flashes unstyled
+      this.injectBellUI();
+
+      const supabase = this.getClient();
+      if (!supabase) {
+        console.error('[NotificationService] No Supabase client found on window.');
+        return;
+      }
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user?.id) {
+        this.currentUserId = session.user.id;
+        await this.loadNotifications();
+        this.subscribeRealtime();
+      } else {
+        this.renderNotifications();
+      }
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start);
+    } else {
+      start();
+    }
+  }
 
   injectBellUI() {
     const topbarActions = document.querySelector('.topbar-actions');
     if (!topbarActions) return;
 
-    // Remove legacy static bell if present to eliminate duplicate icons
+    // Remove legacy static bell if present on any page
     const legacyBell = document.getElementById('btn-notifications-toggle');
     if (legacyBell) {
       const legacyWrapper = legacyBell.closest('.dropdown-wrapper') || legacyBell;
@@ -88,30 +137,29 @@ class NotificationService {
 
     if (document.getElementById('bx-bell-wrapper')) return;
 
-    // Create Unified Bell Wrapper
     const bellWrapper = document.createElement('div');
     bellWrapper.id = 'bx-bell-wrapper';
     bellWrapper.className = 'bx-bell-wrapper';
 
-    // Create Bell Trigger Button
     const btnBell = document.createElement('button');
     btnBell.type = 'button';
     btnBell.id = 'bx-btn-bell-toggle';
     btnBell.className = 'bx-bell-btn';
     btnBell.setAttribute('aria-label', 'Notifications');
     btnBell.setAttribute('aria-expanded', 'false');
+    btnBell.setAttribute('aria-controls', 'bx-notif-dropdown-menu');
     btnBell.innerHTML = `
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>
         <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
       </svg>
-      <span id="bx-bell-unread-badge" class="bx-bell-badge" style="display: none;"></span>
+      <span id="bx-bell-unread-badge" class="bx-bell-badge" hidden style="display: none;"></span>
     `;
 
-    // Create Notification Panel
     const dropdown = document.createElement('div');
     dropdown.id = 'bx-notif-dropdown-menu';
     dropdown.className = 'bx-notif-dropdown';
+    dropdown.hidden = true;
     dropdown.setAttribute('role', 'region');
     dropdown.setAttribute('aria-label', 'Notifications Preview');
 
@@ -119,7 +167,7 @@ class NotificationService {
       <div class="bx-notif-header">
         <div class="bx-notif-header-left">
           <span class="bx-notif-title">Notifications</span>
-          <span id="bx-notif-unread-count-pill" class="bx-notif-pill" style="display: none;">0 new</span>
+          <span id="bx-notif-unread-count-pill" class="bx-notif-pill" hidden style="display: none;">0 new</span>
         </div>
         <button type="button" id="bx-btn-mark-all-read" class="bx-notif-action-btn">Mark all read</button>
       </div>
@@ -129,7 +177,7 @@ class NotificationService {
       </div>
 
       <div class="bx-notif-footer">
-        <a href="dashboard.html#activity-feed-section" id="bx-notif-view-all" class="bx-notif-view-all-link">
+        <a href="notifications.html" id="bx-notif-view-all" class="bx-notif-view-all-link">
           <span>View all activity</span>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -143,47 +191,28 @@ class NotificationService {
     bellWrapper.appendChild(dropdown);
     topbarActions.prepend(bellWrapper);
 
-    // Toggle Dropdown on Bell Click
     btnBell.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleDropdown();
     });
 
-    // Close on Click Outside
     document.addEventListener('click', (e) => {
-      if (!bellWrapper.contains(e.target)) {
+      if (this.isOpen && !bellWrapper.contains(e.target)) {
         this.closeDropdown();
       }
     });
 
-    // Close on Escape Key
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.isOpen) {
         this.closeDropdown();
       }
     });
 
-    // Mark All as Read Button Handler
     const markReadBtn = document.getElementById('bx-btn-mark-all-read');
     if (markReadBtn) {
       markReadBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.markAllAsRead();
-      });
-    }
-
-    // View All Activity Handler (smooth scroll if already on dashboard)
-    const viewAllLink = document.getElementById('bx-notif-view-all');
-    if (viewAllLink) {
-      viewAllLink.addEventListener('click', (e) => {
-        this.closeDropdown();
-        if (window.location.pathname.endsWith('dashboard.html') || window.location.pathname === '/') {
-          const feedSection = document.querySelector('.activity-feed-section') || document.getElementById('activity-feed-section');
-          if (feedSection) {
-            e.preventDefault();
-            feedSection.scrollIntoView({ behavior: 'smooth' });
-          }
-        }
       });
     }
   }
@@ -197,6 +226,17 @@ class NotificationService {
     const btnBell = document.getElementById('bx-btn-bell-toggle');
     if (!dropdown || !btnBell) return;
 
+    const profilePanel = document.getElementById('dropdown-profile');
+    const profileBtn = document.getElementById('btn-profile-toggle');
+    if (profilePanel && !profilePanel.hasAttribute('hidden')) {
+      profilePanel.setAttribute('hidden', 'true');
+      if (profileBtn) profileBtn.setAttribute('aria-expanded', 'false');
+    }
+
+    const topbar = dropdown.closest('.topbar');
+    if (topbar) topbar.classList.add('bx-notif-topbar-active');
+
+    dropdown.hidden = false;
     dropdown.classList.add('is-open');
     btnBell.setAttribute('aria-expanded', 'true');
     btnBell.classList.add('is-active');
@@ -208,7 +248,11 @@ class NotificationService {
     const btnBell = document.getElementById('bx-btn-bell-toggle');
     if (!dropdown || !btnBell) return;
 
+    const topbar = dropdown.closest('.topbar');
+    if (topbar) topbar.classList.remove('bx-notif-topbar-active');
+
     dropdown.classList.remove('is-open');
+    dropdown.hidden = true;
     btnBell.setAttribute('aria-expanded', 'false');
     btnBell.classList.remove('is-active');
     this.isOpen = false;
@@ -219,32 +263,32 @@ class NotificationService {
     if (!supabase || !this.currentUserId) return;
 
     try {
-      // 1. Fetch only the latest 5 records for the preview panel
-      const { data, error } = await supabase
-        .from('notifications')
-        .select('*')
-        .eq('user_id', this.currentUserId)
-        .order('created_at', { ascending: false })
-        .limit(5);
+      const [{ data, error }, { count, error: countErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .select('*')
+          .eq('user_id', this.currentUserId)
+          .order('created_at', { ascending: false })
+          .limit(5),
+        supabase
+          .from('notifications')
+          .select('*', { count: 'exact', head: true })
+          .eq('user_id', this.currentUserId)
+          .eq('is_read', false)
+      ]);
 
-      if (!error && data) {
+      if (!error && Array.isArray(data)) {
         this.notifications = data;
       }
-
-      // 2. Fetch total unread count across all user notifications
-      const { count, error: countErr } = await supabase
-        .from('notifications')
-        .select('*', { count: 'exact', head: true })
-        .eq('user_id', this.currentUserId)
-        .eq('is_read', false);
 
       if (!countErr && typeof count === 'number') {
         this.unreadCount = count;
       } else {
-        this.unreadCount = this.notifications.filter(n => !n.is_read).length;
+        this.unreadCount = this.notifications.filter(n => !this.isRead(n)).length;
       }
 
       this.renderNotifications();
+      this.broadcastUpdate({ type: 'loaded' });
     } catch (err) {
       console.warn('[NotificationService] Failed to load notifications:', err);
     }
@@ -253,29 +297,30 @@ class NotificationService {
   renderNotifications() {
     const badge = document.getElementById('bx-bell-unread-badge');
     const pill = document.getElementById('bx-notif-unread-count-pill');
+    const markAllBtn = document.getElementById('bx-btn-mark-all-read');
     const container = document.getElementById('bx-notif-scroll-box');
     if (!container) return;
 
-    // Update Bell Icon Unread Indicator
     if (badge) {
-      if (this.unreadCount > 0) {
-        badge.style.display = 'block';
-      } else {
-        badge.style.display = 'none';
-      }
+      badge.hidden = this.unreadCount <= 0;
+      badge.style.display = this.unreadCount > 0 ? 'block' : 'none';
     }
 
-    // Update Dropdown Header Unread Counter Pill
     if (pill) {
       if (this.unreadCount > 0) {
         pill.textContent = `${this.unreadCount} new`;
+        pill.hidden = false;
         pill.style.display = 'inline-block';
       } else {
+        pill.hidden = true;
         pill.style.display = 'none';
       }
     }
 
-    // Empty State
+    if (markAllBtn) {
+      markAllBtn.disabled = this.unreadCount <= 0;
+    }
+
     if (this.notifications.length === 0) {
       container.innerHTML = `
         <div class="bx-notif-empty">
@@ -289,21 +334,23 @@ class NotificationService {
       return;
     }
 
-    // Render Preview Items (Capped to 5)
     container.innerHTML = '';
     const displayList = this.notifications.slice(0, 5);
 
     displayList.forEach((n) => {
+      const read = this.isRead(n);
+      const destination = this.resolveLink(n);
+
       const a = document.createElement('a');
-      a.className = `bx-notif-item ${!n.is_read ? 'unread' : 'read'}`;
-      a.href = n.link && n.link.trim() !== '' ? n.link : '#';
+      a.className = `bx-notif-item ${!read ? 'unread' : 'read'}`;
+      a.href = destination || 'notifications.html';
       a.setAttribute('role', 'listitem');
 
       const relativeTime = this.formatRelativeTime(n.created_at);
 
       a.innerHTML = `
         <div class="bx-notif-status-col">
-          ${!n.is_read ? '<span class="bx-notif-unread-dot" title="Unread"></span>' : '<span class="bx-notif-dot-placeholder"></span>'}
+          ${!read ? '<span class="bx-notif-unread-dot" title="Unread"></span>' : '<span class="bx-notif-dot-placeholder"></span>'}
         </div>
         <div class="bx-notif-body">
           <div class="bx-notif-row">
@@ -314,21 +361,11 @@ class NotificationService {
         </div>
       `;
 
-      // Safe Click Router
       a.addEventListener('click', async (e) => {
         e.preventDefault();
-        
-        // Mark as read in local state and database
         await this.markAsRead(n.id);
-
-        // Navigate safely if destination exists
-        const destination = n.link && n.link.trim() !== '' && n.link !== '#' ? n.link : null;
-        if (destination) {
-          this.closeDropdown();
-          window.location.href = destination;
-        } else {
-          this.closeDropdown();
-        }
+        this.closeDropdown();
+        window.location.href = destination || 'notifications.html';
       });
 
       container.appendChild(a);
@@ -336,19 +373,27 @@ class NotificationService {
   }
 
   async markAsRead(id) {
+    if (!id) return;
     const item = this.notifications.find(n => n.id === id);
-    if (item && !item.is_read) {
+    const wasUnread = item ? !this.isRead(item) : true;
+
+    if (item && wasUnread) {
       item.is_read = true;
       if (this.unreadCount > 0) this.unreadCount--;
       this.renderNotifications();
+      this.broadcastUpdate({ type: 'mark_one', id });
+    }
 
-      const supabase = this.getClient();
-      if (supabase) {
-        try {
-          await supabase.from('notifications').update({ is_read: true }).eq('id', id);
-        } catch (err) {
-          console.warn('[NotificationService] Mark read error:', err);
-        }
+    const supabase = this.getClient();
+    if (supabase && this.currentUserId) {
+      try {
+        await supabase
+          .from('notifications')
+          .update({ is_read: true })
+          .eq('id', id)
+          .eq('user_id', this.currentUserId);
+      } catch (err) {
+        console.warn('[NotificationService] Mark read error:', err);
       }
     }
   }
@@ -357,8 +402,9 @@ class NotificationService {
     if (this.unreadCount === 0) return;
 
     this.unreadCount = 0;
-    this.notifications.forEach(n => n.is_read = true);
+    this.notifications.forEach(n => { n.is_read = true; });
     this.renderNotifications();
+    this.broadcastUpdate({ type: 'mark_all' });
 
     const supabase = this.getClient();
     if (supabase && this.currentUserId) {
@@ -376,9 +422,9 @@ class NotificationService {
 
   subscribeRealtime() {
     const supabase = this.getClient();
-    if (!supabase || !this.currentUserId) return;
+    if (!supabase || !this.currentUserId || this.realtimeChannel) return;
 
-    supabase
+    this.realtimeChannel = supabase
       .channel(`user-notifications-${this.currentUserId}`)
       .on('postgres_changes', {
         event: 'INSERT',
@@ -386,12 +432,24 @@ class NotificationService {
         table: 'notifications',
         filter: `user_id=eq.${this.currentUserId}`
       }, (payload) => {
+        if (!payload?.new) return;
         this.notifications.unshift(payload.new);
         if (this.notifications.length > 5) {
-          this.notifications.pop(); // Keep exactly 5 in preview memory
+          this.notifications.pop();
         }
-        this.unreadCount++;
+        if (!this.isRead(payload.new)) {
+          this.unreadCount++;
+        }
         this.renderNotifications();
+        this.broadcastUpdate({ type: 'insert', notification: payload.new });
+      })
+      .on('postgres_changes', {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'notifications',
+        filter: `user_id=eq.${this.currentUserId}`
+      }, () => {
+        this.loadNotifications();
       })
       .subscribe();
   }

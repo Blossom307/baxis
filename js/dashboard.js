@@ -85,8 +85,6 @@ document.documentElement.classList.add('js-enabled');
         transition: opacity 250ms ease, transform 250ms ease;
       `;
 
-      const colors = { success: '#10B981', info: '#3B82F6', rust: '#EF4444', danger: '#EF4444' };
-
       toast.innerHTML = `
         <div style="flex: 1;">
           <div style="font-weight: 600; margin-bottom: 2px;">${title}</div>
@@ -151,40 +149,31 @@ document.documentElement.classList.add('js-enabled');
   }
 
   /* ==========================================================================
-     3. DROPDOWN OVERLAYS & NOTIFICATIONS
+     3. DROPDOWN OVERLAYS (PROFILE MENU — NOTIFICATIONS OWNED BY NotificationService)
      ========================================================================== */
   class DropdownManager {
     constructor() {
-      this.notifBtn = document.getElementById('btn-notifications-toggle');
-      this.notifPanel = document.getElementById('dropdown-notifications');
-      this.notifBadge = document.querySelector('.notification-badge');
-      this.notifList = document.querySelector('.notification-list');
-
       this.profileBtn = document.getElementById('btn-profile-toggle');
       this.profilePanel = document.getElementById('dropdown-profile');
       this.init();
     }
 
     init() {
-      if (this.notifBtn && this.notifPanel) {
-        this.notifBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.toggle(this.notifBtn, this.notifPanel);
-          this.close(this.profileBtn, this.profilePanel);
-        });
-      }
-
       if (this.profileBtn && this.profilePanel) {
         this.profileBtn.addEventListener('click', (e) => {
           e.stopPropagation();
           this.toggle(this.profileBtn, this.profilePanel);
-          this.close(this.notifBtn, this.notifPanel);
         });
       }
 
       document.addEventListener('click', (e) => {
         if (!e.target.closest('.dropdown-wrapper')) {
-          this.close(this.notifBtn, this.notifPanel);
+          this.close(this.profileBtn, this.profilePanel);
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
           this.close(this.profileBtn, this.profilePanel);
         }
       });
@@ -194,6 +183,9 @@ document.documentElement.classList.add('js-enabled');
       if (!btn || !panel) return;
       const isHidden = panel.hasAttribute('hidden');
       if (isHidden) {
+        if (window.notificationService && typeof window.notificationService.closeDropdown === 'function') {
+          window.notificationService.closeDropdown();
+        }
         panel.removeAttribute('hidden');
         btn.setAttribute('aria-expanded', 'true');
       } else {
@@ -208,41 +200,6 @@ document.documentElement.classList.add('js-enabled');
         btn.setAttribute('aria-expanded', 'false');
       }
     }
-
-    renderNotifications(notifications) {
-      if (!this.notifList) return;
-      this.notifList.innerHTML = '';
-
-      let unreadCount = 0;
-
-      if (!notifications || notifications.length === 0) {
-        this.notifList.innerHTML = '<li style="padding: 12px; font-size: 12px; color: #A0A0A0; text-align: center;">No notifications yet</li>';
-        if (this.notifBadge) this.notifBadge.style.display = 'none';
-        return;
-      }
-
-      notifications.forEach((n) => {
-        if (!n.is_read) unreadCount++;
-
-        const li = document.createElement('li');
-        li.className = `notification-item ${n.is_read ? '' : 'unread'}`;
-
-        const formattedTime = new Date(n.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-        li.innerHTML = `
-          <div class="notif-content">
-            <p class="notif-text"><strong>${n.title}</strong>: ${n.message}</p>
-            <span class="notif-time">${formattedTime}</span>
-          </div>
-        `;
-
-        this.notifList.appendChild(li);
-      });
-
-      if (this.notifBadge) {
-        this.notifBadge.style.display = unreadCount > 0 ? 'block' : 'none';
-      }
-    }
   }
 
   /* ==========================================================================
@@ -254,7 +211,7 @@ document.documentElement.classList.add('js-enabled');
       this.sidebar = new SidebarManager();
       this.dropdowns = new DropdownManager();
       this.tableBody = document.getElementById('escrow-table-body');
-      
+
       this.rawEscrows = [];
       this.activeFilter = 'all';
 
@@ -280,6 +237,7 @@ document.documentElement.classList.add('js-enabled');
       if (!supabase) return;
 
       this.bindFilterTabs();
+      this.bindLogout();
 
       supabase.auth.onAuthStateChange(async (event, session) => {
         if (!session) {
@@ -287,32 +245,32 @@ document.documentElement.classList.add('js-enabled');
           return;
         }
 
-       const user = session.user;
+        const user = session.user;
 
-// Fetch the user's latest profile name from Supabase
-const { data: profile, error: profileError } = await supabase
-  .from('profiles')
-  .select('display_name')
-  .eq('id', user.id)
-  .maybeSingle();
+        // Fetch the user's latest profile name from Supabase
+        const { data: profile, error: profileError } = await supabase
+          .from('profiles')
+          .select('display_name')
+          .eq('id', user.id)
+          .maybeSingle();
 
-if (profileError) {
-  console.warn('Could not load profile name:', profileError);
-}
+        if (profileError) {
+          console.warn('Could not load profile name:', profileError);
+        }
 
-const displayName =
-  profile?.display_name?.trim() ||
-  user.user_metadata?.full_name ||
-  user.email?.split('@')[0] ||
-  'User';
+        const displayName =
+          profile?.display_name?.trim() ||
+          user.user_metadata?.full_name ||
+          user.email?.split('@')[0] ||
+          'User';
 
-const initials = displayName
-  .trim()
-  .split(/\s+/)
-  .map(part => part[0])
-  .join('')
-  .substring(0, 2)
-  .toUpperCase();
+        const initials = displayName
+          .trim()
+          .split(/\s+/)
+          .map(part => part[0])
+          .join('')
+          .substring(0, 2)
+          .toUpperCase();
 
         const welcomeHeading = document.getElementById('welcome-heading');
         if (welcomeHeading) welcomeHeading.textContent = `Welcome back, ${displayName}`;
@@ -333,22 +291,16 @@ const initials = displayName
         if (dropdownEmail) dropdownEmail.textContent = user.email;
 
         await this.fetchUserEscrows(user.id);
-        await this.fetchUserNotifications();
-        await this.checkAndRenderAdminNav(user.id); // Strict RBAC check for Admin Panel
-        this.bindNotificationActions();
-        this.bindLogout();
+        await this.checkAndRenderAdminNav(user.id);
       });
 
-      // Realtime WebSocket Subscription
+      // Realtime WebSocket Subscription (Escrows)
       supabase
         .channel('dashboard-realtime')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'escrows' }, () => {
           supabase.auth.getSession().then(({ data: { session } }) => {
             if (session) this.fetchUserEscrows(session.user.id);
           });
-        })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => {
-          this.fetchUserNotifications();
         })
         .subscribe();
     }
@@ -372,8 +324,8 @@ const initials = displayName
         if (error || !roleRow) return;
 
         // User IS an Admin: Render Admin Link in Sidebar Navigation (Points to admin.html)
-        const navList = document.querySelector('.sidebar-nav') || 
-                        document.querySelector('.sidebar-menu') || 
+        const navList = document.querySelector('.sidebar-nav') ||
+                        document.querySelector('.sidebar-menu') ||
                         document.querySelector('.nav-list') ||
                         document.querySelector('nav ul');
 
@@ -382,7 +334,7 @@ const initials = displayName
           li.id = 'nav-item-admin-portal';
           li.className = 'nav-item sidebar-nav-item';
           li.style.cssText = 'margin-top: 12px; border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 12px;';
-          
+
           li.innerHTML = `
             <a href="admin.html" class="nav-link sidebar-nav-link" style="color: #38BDF8 !important; font-weight: 700; display: flex; align-items: center; gap: 10px; text-decoration: none;">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -583,37 +535,10 @@ const initials = displayName
       if (reviewCountEl) reviewCountEl.textContent = `${reviewCount} Pending Review`;
     }
 
-    async fetchUserNotifications() {
-      if (window.notificationService && typeof window.notificationService.loadNotifications === 'function') {
-        await window.notificationService.loadNotifications();
-      }
-    }
-
-    bindNotificationActions() {
-      const markBtn = document.querySelector('.btn-text-action');
-      if (markBtn) {
-        markBtn.addEventListener('click', async () => {
-          const supabase = this.getSupabase();
-          if (supabase) {
-            await supabase
-              .from('notifications')
-              .update({ is_read: true })
-              .neq('id', '00000000-0000-0000-0000-000000000000');
-
-            await this.fetchUserNotifications();
-            this.toast.show({
-              title: 'Notifications Cleared',
-              message: 'All notifications marked as read.',
-              type: 'info'
-            });
-          }
-        });
-      }
-    }
-
     bindLogout() {
       const logoutBtn = document.getElementById('btn-logout');
-      if (logoutBtn) {
+      if (logoutBtn && !logoutBtn.dataset.bound) {
+        logoutBtn.dataset.bound = 'true';
         logoutBtn.addEventListener('click', async (e) => {
           e.preventDefault();
           const supabase = this.getSupabase();
