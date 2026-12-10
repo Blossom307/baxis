@@ -1281,6 +1281,10 @@ document.documentElement.classList.add('js-enabled');
 
     async executeOnChainDeposit(signer) {
       try {
+
+        const sb = this.getSupabase();
+        const { data: approved } = await sb.rpc('is_beta_approved');
+        if (!approved) throw new Error('Your account is pending beta approval, so you cannot fund escrows yet.');
         this.approveBtn.disabled = true;
         this.setApproveBtnText('Checking On-Chain Allowance...');
 

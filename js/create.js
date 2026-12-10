@@ -296,6 +296,9 @@ document.documentElement.classList.add('js-enabled');
             throw new Error('Please sign in to create an escrow agreement.');
           }
 
+          const { data: approved } = await supabase.rpc('is_beta_approved');
+           if (!approved) throw new Error('Your account is pending approval. We will email you when your beta access is ready.');
+
           // Guard: When freelancer generates a payment link, ensure their payout wallet is saved in profiles
           if (!isClient) {
             const { data: freelancerProfile } = await supabase
