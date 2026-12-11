@@ -516,6 +516,8 @@ document.documentElement.classList.add('js-enabled');
         const { error } = await supabase.auth.updateUser({ password: newPassword });
         if (error) throw error;
 
+        await supabase.auth.signOut({ scope: 'others' });
+
         alert('Password updated successfully! Redirecting to workspace...');
         window.location.href = 'dashboard.html';
 
